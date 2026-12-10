@@ -1,0 +1,2 @@
+# Nitalyzer
+Nits .NET analyzer
