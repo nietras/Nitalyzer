@@ -29,10 +29,33 @@
     <None Include="../../README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
-  <Target Name="AddAnalyzersToPackage">
+  <Target Name="BuildCodeFixAssembly">
+    <MSBuild
+      Projects="..\Nitalyzer.CodeFixes\Nitalyzer.CodeFixes.csproj"
+      Targets="Build"
+      Properties="Configuration=$(Configuration)" />
+  </Target>
+
+  <Target Name="GetCodeFixAssemblyPath">
+    <MSBuild
+      Projects="..\Nitalyzer.CodeFixes\Nitalyzer.CodeFixes.csproj"
+      Targets="GetTargetPath"
+      Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="CodeFixAssembly" />
+    </MSBuild>
+  </Target>
+
+  <Target Name="AddAnalyzersToPackage"
+          DependsOnTargets="BuildCodeFixAssembly;GetCodeFixAssemblyPath">
     <ItemGroup>
       <TfmSpecificPackageFile Include="$(TargetPath)" PackagePath="analyzers/dotnet/cs" />
+      <TfmSpecificPackageFile Include="@(CodeFixAssembly)" PackagePath="analyzers/dotnet/cs" />
     </ItemGroup>
+  </Target>
+
+  <Target Name="ClearExamplesPackageCache" AfterTargets="Pack">
+    <RemoveDir
+      Directories="$(MSBuildThisFileDirectory)..\..\artifacts\nuget\examples\nitalyzer\$(PackageVersion)" />
   </Target>
 
 </Project>

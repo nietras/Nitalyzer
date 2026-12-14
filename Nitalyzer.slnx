@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="src/Nitalyzer.CodeFixes/Nitalyzer.CodeFixes.csproj" />
   <Project Path="src/Nitalyzer.Test/Nitalyzer.Test.csproj" />
   <Project Path="src/Nitalyzer/Nitalyzer.csproj" />
 </Solution>

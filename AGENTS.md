@@ -12,6 +12,9 @@
   execution. Avoid compilation-wide rescans for rules that can run incrementally.
 - Add positive and negative analyzer tests. Test configuration, generated code,
   and false-positive boundaries that are relevant to each rule.
+- Start analyzer and code-fix work with failing tests: add the positive and
+  negative example expectations first, confirm the targeted test fails, and
+  only then implement the rule or fix.
 - Run `dotnet test Nitalyzer.slnx -c Release` and
   `dotnet pack src/Nitalyzer/Nitalyzer.csproj -c Release` before completing a
   change.

@@ -1,8 +1,12 @@
 ﻿using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
@@ -14,6 +18,8 @@ public sealed class AnalyzerExampleTest
     static readonly string ExamplesDirectory = GetExamplesDirectory();
     static readonly Lazy<Dictionary<string, AnalyzerCase>> AnalyzerCases =
         new(LoadAnalyzerCases, LazyThreadSafetyMode.ExecutionAndPublication);
+    static readonly Lazy<Dictionary<string, CodeFixProvider>> CodeFixProviders =
+        new(LoadCodeFixProviders, LazyThreadSafetyMode.ExecutionAndPublication);
     static readonly MetadataReference ObjectReference =
         MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
 
@@ -104,10 +110,35 @@ public sealed class AnalyzerExampleTest
             $"Rule {testCase.Descriptor.Id} analyzed generated code.");
     }
 
+    [TestMethod]
+    [DynamicData(nameof(GetCodeFixAnalyzerFiles))]
+    public async Task CodeFixesMatchExpectedBlocks(string fileName)
+    {
+        var testCase = GetAnalyzerCase(fileName);
+        foreach (var codeFixCase in testCase.CodeFixCases)
+        {
+            var actualText = await ApplyCodeFixesAsync(
+                testCase,
+                codeFixCase).ConfigureAwait(false);
+            Assert.AreEqual(
+                codeFixCase.ExpectedText,
+                actualText,
+                $"Unexpected fixed code for {testCase.Descriptor.Id} case '{codeFixCase.Name}'.");
+        }
+    }
+
     public static IEnumerable<string> GetAnalyzerFiles()
     {
         var analyzerFiles = AnalyzerCases.Value.Keys;
         return analyzerFiles;
+    }
+
+    public static IEnumerable<string> GetCodeFixAnalyzerFiles()
+    {
+        var codeFixAnalyzerFiles = AnalyzerCases.Value
+            .Where(entry => entry.Value.CodeFixCases.Length > 0)
+            .Select(entry => entry.Key);
+        return codeFixAnalyzerFiles;
     }
 
     static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
@@ -168,12 +199,14 @@ public sealed class AnalyzerExampleTest
 
         var source = File.ReadAllText(sourcePath);
         var expectedDiagnostics = FindExpectedDiagnostics(source, descriptor.Id);
+        var codeFixCases = FindCodeFixCases(source, descriptor.Id);
         return new AnalyzerCase(
             analyzer,
             descriptor,
             sourcePath,
             source,
-            expectedDiagnostics);
+            expectedDiagnostics,
+            codeFixCases);
     }
 
     static IEnumerable<DiagnosticAnalyzer> CreateAnalyzers()
@@ -193,6 +226,31 @@ public sealed class AnalyzerExampleTest
             var analyzer = Activator.CreateInstance(analyzerType);
             yield return (DiagnosticAnalyzer)analyzer!;
         }
+    }
+
+    static Dictionary<string, CodeFixProvider> LoadCodeFixProviders()
+    {
+        var codeFixProviders = new Dictionary<string, CodeFixProvider>(
+            StringComparer.Ordinal);
+        var codeFixAssembly = typeof(EmptyLineAfterBraceCodeFixProvider).Assembly;
+        var providerTypes = codeFixAssembly
+            .GetTypes()
+            .Where(type =>
+                type.IsClass
+                && !type.IsAbstract
+                && typeof(CodeFixProvider).IsAssignableFrom(type)
+                && type.GetCustomAttribute<ExportCodeFixProviderAttribute>() is not null)
+            .OrderBy(type => type.FullName);
+        foreach (var providerType in providerTypes)
+        {
+            var provider = (CodeFixProvider)Activator.CreateInstance(providerType)!;
+            foreach (var diagnosticId in provider.FixableDiagnosticIds)
+            {
+                codeFixProviders.Add(diagnosticId, provider);
+            }
+        }
+
+        return codeFixProviders;
     }
 
     static ExpectedDiagnostic[] FindExpectedDiagnostics(string source, string diagnosticId)
@@ -227,6 +285,215 @@ public sealed class AnalyzerExampleTest
         }
 
         return expectedDiagnostics.ToArray();
+    }
+
+    static CodeFixCase[] FindCodeFixCases(string source, string diagnosticId)
+    {
+        var cases = new List<CodeFixCase>();
+        var inputMarker = $"// {diagnosticId}: code-fix-input: ";
+        var sourceText = SourceText.From(source);
+        var searchStart = 0;
+        while (searchStart < source.Length)
+        {
+            var markerIndex = source.IndexOf(
+                inputMarker,
+                searchStart,
+                StringComparison.Ordinal);
+            if (markerIndex < 0)
+            {
+                break;
+            }
+
+            var markerLine = sourceText.Lines.GetLineFromPosition(markerIndex);
+            var markerText = markerLine.ToString();
+            var caseName = markerText[(markerText.IndexOf(
+                inputMarker,
+                StringComparison.Ordinal) + inputMarker.Length)..];
+            var expectedMarker = $"// {diagnosticId}: code-fix-expected: {caseName}";
+            var expectedMarkerIndex = source.IndexOf(
+                expectedMarker,
+                markerLine.EndIncludingLineBreak,
+                StringComparison.Ordinal);
+            Assert.IsTrue(
+                expectedMarkerIndex >= 0,
+                $"Missing expected block '{caseName}' for {diagnosticId}.");
+
+            var expectedMember = FindMarkedMember(source, expectedMarkerIndex);
+            var normalizedExpectedText = NormalizeDeclaration(
+                expectedMember.WithoutLeadingTrivia().ToFullString(),
+                diagnosticId);
+            cases.Add(new CodeFixCase(caseName, normalizedExpectedText));
+            searchStart = markerLine.EndIncludingLineBreak;
+        }
+
+        return cases.ToArray();
+    }
+
+    static async Task<string> ApplyCodeFixesAsync(
+        AnalyzerCase testCase,
+        CodeFixCase codeFixCase)
+    {
+        using var workspace = new AdhocWorkspace();
+        var document = CreateDocument(workspace, testCase);
+        var provider = CodeFixProviders.Value[testCase.Descriptor.Id];
+        for (var attempt = 0; attempt < testCase.ExpectedDiagnostics.Length; attempt++)
+        {
+            var sourceText = await document.GetTextAsync().ConfigureAwait(false);
+            var source = sourceText.ToString();
+            var inputMarker = FindInputMarker(
+                source,
+                testCase.Descriptor.Id,
+                codeFixCase.Name);
+            var inputMember = FindMarkedMember(
+                source,
+                inputMarker);
+            var diagnostics = await AnalyzeAsync(document, testCase.Analyzer)
+                .ConfigureAwait(false);
+            var diagnostic = diagnostics
+                .FirstOrDefault(diagnostic => inputMember.Span.Contains(
+                    diagnostic.Location.SourceSpan.Start));
+            if (diagnostic is null)
+            {
+                break;
+            }
+
+            var actions = new List<CodeAction>();
+            var context = new CodeFixContext(
+                document,
+                diagnostic,
+                (action, _) => actions.Add(action),
+                CancellationToken.None);
+            await provider.RegisterCodeFixesAsync(context).ConfigureAwait(false);
+            Assert.AreEqual(
+                1,
+                actions.Count,
+                $"Expected one code action for {diagnostic.Id}.");
+
+            var operations = await actions[0]
+                .GetOperationsAsync(CancellationToken.None)
+                .ConfigureAwait(false);
+            var applyChanges = operations
+                .OfType<ApplyChangesOperation>()
+                .Single();
+            document = applyChanges.ChangedSolution.GetDocument(document.Id)!;
+        }
+
+        var finalSource = await document.GetTextAsync().ConfigureAwait(false);
+        var finalSourceText = finalSource.ToString();
+        var finalInputMember = FindMarkedMember(
+            finalSourceText,
+            FindInputMarker(
+                finalSourceText,
+                testCase.Descriptor.Id,
+                codeFixCase.Name));
+        var finalDiagnostics = await AnalyzeAsync(document, testCase.Analyzer)
+            .ConfigureAwait(false);
+        Assert.IsFalse(
+            finalDiagnostics.Any(diagnostic => finalInputMember.Span.Contains(
+                diagnostic.Location.SourceSpan.Start)),
+            $"Code fixes did not resolve all diagnostics for '{codeFixCase.Name}'.");
+
+        var declarationText = finalInputMember.WithoutLeadingTrivia().ToFullString();
+        return NormalizeDeclaration(declarationText, testCase.Descriptor.Id);
+    }
+
+    static Document CreateDocument(AdhocWorkspace workspace, AnalyzerCase testCase)
+    {
+        var projectId = ProjectId.CreateNewId();
+        var documentId = DocumentId.CreateNewId(projectId);
+        var solution = workspace.CurrentSolution
+            .AddProject(
+                projectId,
+                "TestProject",
+                "TestProject",
+                LanguageNames.CSharp)
+            .AddMetadataReference(projectId, ObjectReference)
+            .AddDocument(
+                documentId,
+                Path.GetFileName(testCase.SourcePath),
+                SourceText.From(testCase.Source))
+            .WithProjectCompilationOptions(
+                projectId,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        workspace.TryApplyChanges(solution);
+        return workspace.CurrentSolution.GetDocument(documentId)!;
+    }
+
+    static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
+        Document document,
+        DiagnosticAnalyzer analyzer)
+    {
+        var compilation = await document.Project.GetCompilationAsync().ConfigureAwait(false);
+        var analyzers = ImmutableArray.Create(analyzer);
+        var compilationWithAnalyzers = compilation!.WithAnalyzers(analyzers);
+        return await compilationWithAnalyzers
+            .GetAnalyzerDiagnosticsAsync()
+            .ConfigureAwait(false);
+    }
+
+    static int FindInputMarker(
+        string source,
+        string diagnosticId,
+        string caseName)
+    {
+        var marker = $"// {diagnosticId}: code-fix-input: {caseName}";
+        var markerIndex = source.IndexOf(marker, StringComparison.Ordinal);
+        Assert.IsTrue(markerIndex >= 0, $"Missing input block '{caseName}' for {diagnosticId}.");
+        return markerIndex;
+    }
+
+    static MemberDeclarationSyntax FindMarkedMember(string source, int markerIndex)
+    {
+        var syntaxTree = CSharpSyntaxTree.ParseText(
+            source,
+            CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview));
+        var root = syntaxTree.GetRoot();
+        var member = root
+            .DescendantNodes()
+            .OfType<MemberDeclarationSyntax>()
+            .First(candidate => candidate.SpanStart > markerIndex);
+        return member;
+    }
+
+    static string NormalizeDeclaration(string declaration, string diagnosticId)
+    {
+        var marker = $"// {diagnosticId}: diagnostic";
+        var result = new StringBuilder(declaration.Length);
+        var searchStart = 0;
+        while (searchStart < declaration.Length)
+        {
+            var markerIndex = declaration.IndexOf(
+                marker,
+                searchStart,
+                StringComparison.Ordinal);
+            if (markerIndex < 0)
+            {
+                result.Append(declaration, searchStart, declaration.Length - searchStart);
+                break;
+            }
+
+            var commentStart = markerIndex;
+            while (commentStart > searchStart
+                   && declaration[commentStart - 1] is ' ' or '\t')
+            {
+                commentStart--;
+            }
+
+            result.Append(declaration, searchStart, commentStart - searchStart);
+            var lineEnd = declaration.IndexOf('\n', markerIndex);
+            if (lineEnd < 0)
+            {
+                break;
+            }
+
+            searchStart = lineEnd;
+            if (searchStart > 0 && declaration[searchStart - 1] == '\r')
+            {
+                searchStart--;
+            }
+        }
+
+        return result.ToString();
     }
 
     static AnalyzerCase GetAnalyzerCase(string fileName)
@@ -268,7 +535,10 @@ public sealed class AnalyzerExampleTest
         DiagnosticDescriptor Descriptor,
         string SourcePath,
         string Source,
-        ExpectedDiagnostic[] ExpectedDiagnostics);
+        ExpectedDiagnostic[] ExpectedDiagnostics,
+        CodeFixCase[] CodeFixCases);
 
     sealed record ExpectedDiagnostic(int Line, string? Message);
+
+    sealed record CodeFixCase(string Name, string ExpectedText);
 }

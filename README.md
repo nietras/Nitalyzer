@@ -14,7 +14,10 @@ dotnet pack src/Nitalyzer/Nitalyzer.csproj -c Release
 dotnet build examples/Examples.slnx -c Release
 ```
 
-The package places `Nitalyzer.dll` in `analyzers/dotnet/cs`.
+The package places the compiler-host-safe `Nitalyzer.dll` and the IDE-oriented
+`Nitalyzer.CodeFixes.dll` together in `analyzers/dotnet/cs`. They are separate
+projects and assemblies but one consumer-facing package; no separate
+code-fixes or meta-package is required.
 
 ## Examples and analyzer cases
 
@@ -35,12 +38,43 @@ the examples out of the test assembly and automatically includes new analyzer
 IDs without embedding or duplicating their source. MSTest reports every
 diagnostic file as a separate, individually filterable test case.
 
+For manual code-fix testing, start with the example file committed or otherwise
+backed up. Pack the current analyzer, then let `dotnet format` invoke the real
+code-fix provider:
+
+```powershell
+dotnet pack src/Nitalyzer/Nitalyzer.csproj -c Release
+dotnet restore examples/Examples.slnx --force-evaluate
+dotnet format examples/Examples.slnx analyzers `
+  --diagnostics NIT0002 `
+  --include examples/Nitalyzer.Examples/NIT0002.cs `
+  --severity warn `
+  --no-restore
+git diff -- examples/Nitalyzer.Examples/NIT0002.cs
+git restore --worktree -- examples/Nitalyzer.Examples/NIT0002.cs
+```
+
+The formatter changes the fixture in place so the IDE-independent result can be
+inspected. Restore it after the manual check so the diagnostic example remains
+available to the automated tests. The examples solution uses a repository-local
+package cache, and packing the analyzer clears only its current version so CLI
+and Visual Studio restores cannot reuse an older assembly while iterating before
+a commit. In an IDE, apply the corresponding "Fix all" action and restore the
+file in the same way.
+
 For a true positive or newly discovered false negative, add the declaration
 immediately after a `// NITxxxx: diagnostic` marker. For a true negative or
 newly discovered false positive, add it without a marker. This makes an
 unexpected or missing diagnostic fail at the exact source line while avoiding
 duplicated test snippets. Add `, message: <expected text>` to a marker when the
 exact diagnostic message is part of the contract.
+
+For a rule with a code fix, pair the input and expected declarations with
+`// NITxxxx: code-fix-input: <case>` and
+`// NITxxxx: code-fix-expected: <case>`. The test harness applies all fixes to
+the input declaration and compares its normalized text with the matching
+expected declaration. The case name makes multiple code-fix scenarios
+independent without hard-coding an analyzer ID or file layout in the tests.
 
 ## Versioning
 
@@ -54,6 +88,7 @@ automatically increment the patch version until the next release tag.
 | ID | Severity | Description |
 | --- | --- | --- |
 | `NIT0001` | Warning | Reports mutable `static` fields, such as `static int s_foo`. |
+| `NIT0002` | Warning | Reports blank lines immediately after braces inside methods and removes them. |
 
 `NIT0001` does not report `const`, `static readonly`, instance, local, or
 compiler-generated fields.
