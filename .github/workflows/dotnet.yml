@@ -66,7 +66,9 @@ jobs:
         run: dotnet test -c Release --no-build --no-restore
 
       - name: Verify formatting
-        run: dotnet format --verify-no-changes --no-restore
+        env:
+          Configuration: Release
+        run: dotnet format --verify-no-changes --no-restore --verbosity diagnostic
 
       - name: Pack
         run: >-
