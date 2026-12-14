@@ -10,7 +10,7 @@ public sealed class MutableStaticFieldAnalyzer : DiagnosticAnalyzer
     static readonly DiagnosticDescriptor Rule = new(
         DiagnosticIds.MutableStaticField,
         "Avoid mutable static fields",
-        "Static field '{0}' is mutable; make it read-only or use instance state",
+        "Static field '{0}' is a global mutable field; {1} or use instance state",
         "Nitalyzer",
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -42,9 +42,36 @@ public sealed class MutableStaticFieldAnalyzer : DiagnosticAnalyzer
         {
             if (location.IsInSource)
             {
-                context.ReportDiagnostic(Diagnostic.Create(Rule, location, field.Name));
+                var fixSuggestion = CanBeConst(field.Type)
+                    ? "make it const or static readonly"
+                    : "make it static readonly";
+                context.ReportDiagnostic(Diagnostic.Create(
+                    Rule,
+                    location,
+                    field.Name,
+                    fixSuggestion));
                 return;
             }
         }
+    }
+
+    static bool CanBeConst(ITypeSymbol type)
+    {
+        return type.TypeKind == TypeKind.Enum
+            || type.SpecialType is
+                SpecialType.System_Boolean
+                or SpecialType.System_Byte
+                or SpecialType.System_Char
+                or SpecialType.System_Decimal
+                or SpecialType.System_Double
+                or SpecialType.System_Int16
+                or SpecialType.System_Int32
+                or SpecialType.System_Int64
+                or SpecialType.System_SByte
+                or SpecialType.System_Single
+                or SpecialType.System_String
+                or SpecialType.System_UInt16
+                or SpecialType.System_UInt32
+                or SpecialType.System_UInt64;
     }
 }

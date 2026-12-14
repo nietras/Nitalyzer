@@ -8,12 +8,39 @@ The analyzer package targets the Roslyn compiler-host-compatible
 `netstandard2.0`; consuming applications and the test project target .NET 11.
 
 ```powershell
-dotnet build Nitalyzer.slnx -c Release
-dotnet test Nitalyzer.slnx -c Release
+dotnet build -c Release
+dotnet test -c Release
 dotnet pack src/Nitalyzer/Nitalyzer.csproj -c Release
+dotnet build examples/Examples.slnx -c Release
 ```
 
 The package places `Nitalyzer.dll` in `analyzers/dotnet/cs`.
+
+## Examples and analyzer cases
+
+`examples/Examples.slnx` is intentionally separate from the main build. It consumes the
+latest package in `artifacts/package/release` through a `PackageReference`,
+without referencing the analyzer source project. Pack the analyzer before
+building the examples:
+
+```powershell
+dotnet pack src/Nitalyzer/Nitalyzer.csproj -c Release
+dotnet build examples/Examples.slnx -c Release
+```
+
+Each diagnostic has one `examples/Nitalyzer.Examples/NITxxxx.cs` source file.
+The test project discovers every analyzer and its supported diagnostic IDs, then
+reads the corresponding example file directly from the repository. This keeps
+the examples out of the test assembly and automatically includes new analyzer
+IDs without embedding or duplicating their source. MSTest reports every
+diagnostic file as a separate, individually filterable test case.
+
+For a true positive or newly discovered false negative, add the declaration
+immediately after a `// NITxxxx: diagnostic` marker. For a true negative or
+newly discovered false positive, add it without a marker. This makes an
+unexpected or missing diagnostic fail at the exact source line while avoiding
+duplicated test snippets. Add `, message: <expected text>` to a marker when the
+exact diagnostic message is part of the contract.
 
 ## Versioning
 
